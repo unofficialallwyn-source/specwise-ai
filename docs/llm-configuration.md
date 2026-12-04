@@ -97,3 +97,17 @@ Live demo access is restricted to control provider usage. The source code is ava
 - Do not put real keys in `config/specwise.properties`.
 - Restart the app after changing provider settings because runtime config is cached.
 - Output quality can vary significantly between providers and models.
+
+## Structured output and retries
+
+`SPECWISE_STRUCTURED_OUTPUT` controls how responses are requested:
+
+| Value | Behaviour |
+|---|---|
+| `auto` (default) | Native structured output (tool calling) for `openai`; JSON prompt plus validation for `openai_compatible` |
+| `on` | Always use native structured output. Use this if your compatible provider supports tool calling. |
+| `off` | Always use a JSON prompt, then parse and validate the response |
+
+Either way, every response is validated against a pydantic model before it is used.
+
+`SPECWISE_LLM_MAX_RETRIES` is the only retry setting. The client itself does not retry, so a step makes at most `SPECWISE_LLM_MAX_RETRIES + 1` calls.

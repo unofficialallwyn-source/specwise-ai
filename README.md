@@ -20,11 +20,15 @@ SpecWise AI helps speed up that early analysis step by producing a structured fi
 - Generate a complete Product Owner-ready document
 - Extract functional and non-functional requirements
 - Identify user roles
-- Generate epics and user stories
-- Generate acceptance criteria
+- Generate epics linked to the requirements they cover
+- Generate user stories linked to an epic, each with its own acceptance criteria
 - Identify open questions, assumptions, risks, and dependencies
-- Generate test scenarios
-- View token usage by LangGraph node
+- Generate test scenarios linked to the stories they cover
+- Traceability matrix: requirement → epic → user story → test scenario
+- Automatic quality check after every generation
+- Pydantic-validated structured LLM output with stable IDs (`FR-1`, `EP-1`, `US-1`, `TS-1`)
+- Independent steps run in parallel, with live progress in the UI
+- View token usage by LangGraph node, isolated per run
 - Download the final output as Markdown
 - Bring-your-own-key LLM configuration
 - Configurable LLM provider with `openai` and `openai_compatible` modes
@@ -53,7 +57,7 @@ SpecWise AI helps speed up that early analysis step by producing a structured fi
 | Non-secret config | `config/specwise.properties` |
 | Testing | pytest |
 | CI | GitHub Actions |
-| State model | TypedDict |
+| State model | TypedDict + pydantic output models |
 | Logging | Python logging |
 
 ---
@@ -70,34 +74,35 @@ Runtime Config + Provider Validation
 Compiled LangGraph app
     |
     v
-Requirement Intake
+Requirement Intake (input checks)
     |
     v
 Requirement Extractor
     |
-    v
-Role Identifier
+    +----------------------------+------------------------------+
+    |                            |                              |
+    v                            v                              v
+Role Identifier            Gap Detector            Risk and Assumption Analyzer
+    |                            |                              |
+    v                            |                              |
+Epic Generator                   |                              |
+    |                            |                              |
+    v                            |                              |
+User Story Generator             |                              |
+    |                            |                              |
+    v                            |                              |
+Acceptance Criteria Generator    |                              |
+    |                            |                              |
+    v                            |                              |
+Test Scenario Generator          |                              |
+    |                            |                              |
+    +----------------------------+------------------------------+
     |
     v
-Epic Generator
+Final Output Formatter (waits for all branches)
     |
     v
-User Story Generator
-    |
-    v
-Acceptance Criteria Generator
-    |
-    v
-Gap Detector
-    |
-    v
-Risk and Assumption Analyzer
-    |
-    v
-Test Scenario Generator
-    |
-    v
-Final Output Formatter
+Quality Check
 ```
 
 See the detailed architecture notes in [`docs/architecture.md`](docs/architecture.md).
@@ -134,15 +139,20 @@ specwise-ai/
 │   ├── formatter.py
 │   ├── graph_builder.py
 │   ├── llm_config.py
+│   ├── models.py
 │   ├── nodes.py
 │   ├── state.py
 │   ├── token_logger.py
 │   ├── utils.py
 │   └── validation.py
 └── tests/
+    ├── conftest.py
+    ├── test_app.py
     ├── test_config.py
     ├── test_formatter.py
+    ├── test_graph.py
     ├── test_llm_config.py
+    ├── test_nodes.py
     ├── test_token_logger.py
     ├── test_utils.py
     └── test_validation.py
@@ -192,13 +202,16 @@ See [`docs/llm-configuration.md`](docs/llm-configuration.md) for full configurat
 ## How the workflow works
 
 1. The user enters a rough requirement in the Streamlit app.
-2. `app.py` validates runtime configuration and calls the compiled LangGraph workflow.
-3. `requirement_intake` preserves the original requirement.
+2. `app.py` checks the input length, validates runtime configuration and streams the compiled LangGraph workflow, showing each step as it finishes.
+3. `requirement_intake` validates and preserves the original requirement.
 4. Each LLM node receives only the fields it needs, reducing token usage.
-5. Each LLM response is parsed as JSON.
-6. Token usage is logged per node.
-7. The final formatter converts the graph state into a Product Owner-ready Markdown document.
-8. The UI displays the result in tabs and provides a Markdown download.
+5. Each LLM response is validated against a pydantic model (`src/models.py`), using native structured output where the provider supports it and a JSON prompt otherwise.
+6. Nodes assign stable IDs and drop references to IDs that do not exist, so links between requirements, epics, stories and tests are always valid.
+7. Gap detection and risk analysis run in parallel with the story chain.
+8. Token usage is recorded per node in the run's own state.
+9. The final formatter builds the Markdown document, including per-story acceptance criteria and a traceability matrix.
+10. `quality_check` reports missing sections, stories without acceptance criteria or tests, and uncovered requirements.
+11. The UI displays the result in tabs and provides a Markdown download.
 
 ---
 
@@ -211,6 +224,9 @@ SpecWise AI includes custom exception classes for predictable failures:
 - `ConfigurationError`
 - `LLMInvocationError`
 - `LLMResponseParseError`
+- `InputValidationError`
+
+LLM calls have a single retry layer: the provider client is created with `max_retries=0` and each node retries up to `SPECWISE_LLM_MAX_RETRIES` times, for both provider failures and invalid output. Every attempt is logged.
 
 The Streamlit UI shows user-friendly messages while technical details are logged for debugging.
 
@@ -308,6 +324,14 @@ For example, to generate more user stories, update:
 SPECWISE_MAX_USER_STORIES=8
 ```
 
+Other useful settings:
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `SPECWISE_MAX_AC_PER_STORY` | `3` | Acceptance criteria per user story |
+| `SPECWISE_MAX_INPUT_CHARS` | `6000` | Longest requirement accepted |
+| `SPECWISE_STRUCTURED_OUTPUT` | `auto` | `auto` uses native structured output for `openai` and JSON prompts for `openai_compatible`; `on`/`off` force either |
+
 Then restart the Streamlit app so the cached configuration reloads.
 
 ### 6. Run the app
@@ -335,13 +359,16 @@ pytest
 The tests cover:
 
 - Configuration loading and override priority
-- LLM provider validation
+- LLM provider validation and the single retry layer
 - JSON parsing and JSON parse failures
-- Final Markdown formatting
-- Output validation rules
-- Token usage extraction and logging
+- End-to-end graph runs with a fake LLM, in both structured and JSON modes
+- ID linking, limits and input validation in each node
+- Parallel branches and concurrent runs keeping token usage separate
+- Final Markdown formatting and the traceability matrix
+- Quality report rules
+- The Streamlit UI, using Streamlit's `AppTest`
 
-The tests do not call any live LLM provider.
+The tests do not call any live LLM provider. `tests/conftest.py` provides a `FakeLLM` that returns canned responses per graph step and can simulate provider errors and invalid output.
 
 GitHub Actions runs the test suite on pushes and pull requests to `main`.
 
@@ -402,14 +429,14 @@ SpecWise AI generates a Markdown document with these sections:
 1. Feature Summary
 2. Functional Requirements
 3. Non-Functional Requirements
-4. Epics
-5. User Stories
-6. Acceptance Criteria
-7. Open Questions
-8. Assumptions
-9. Risks
-10. Dependencies
-11. Test Scenarios
+4. Epics (with the requirements they cover)
+5. User Stories and Acceptance Criteria (criteria nested under each story)
+6. Open Questions
+7. Assumptions
+8. Risks
+9. Dependencies
+10. Test Scenarios (with the stories they cover)
+11. Traceability Matrix
 
 ---
 
@@ -420,7 +447,7 @@ SpecWise AI avoids sending the full state to every LLM call. Each node receives 
 Examples:
 
 - `role_identifier` receives feature summary and functional requirements.
-- `acceptance_criteria_generator` receives only user stories.
+- `acceptance_criteria_generator` receives only user story IDs and text.
 - `test_scenario_generator` receives user stories and acceptance criteria.
 
 This keeps prompts smaller, reduces cost, and makes the workflow easier to debug.
@@ -471,9 +498,9 @@ This section records the gaps found during a code review of the MVP (December 20
 
 | Batch | Status |
 |---|---|
-| Batch 1: Structured, traceable output | In progress |
-| Batch 2: Reliability | Planned |
-| Batch 3: Speed and hygiene | Planned |
+| Batch 1: Structured, traceable output | Done |
+| Batch 2: Reliability | Done |
+| Batch 3: Speed and hygiene | Done |
 
 ---
 
@@ -489,6 +516,8 @@ Potential future enhancements:
 - File upload support
 - Multi-language output
 - Human review checkpoints
+- Edit or regenerate a single section
+- Evaluation set of sample requirements to measure output quality over time
 - FastAPI backend
 - Authentication for hosted deployments
 - Additional native provider integrations

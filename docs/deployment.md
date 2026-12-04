@@ -113,9 +113,10 @@ After deployment, test the following:
 2. Load the `Appointment booking` sample.
 3. Click **Generate PO Document**.
 4. Confirm the final PO document appears.
-5. Confirm user stories and acceptance criteria are visible.
-6. Confirm token usage appears.
-7. Download the Markdown file.
+5. Confirm each user story shows its own acceptance criteria.
+6. Confirm the Traceability and Quality Check tabs are populated.
+7. Confirm token usage appears.
+8. Download the Markdown file.
 
 ## Troubleshooting
 

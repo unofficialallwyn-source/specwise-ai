@@ -38,12 +38,13 @@ PO-ready Markdown Output
 | `config/specwise.properties` | Non-secret runtime settings such as provider, model, retry count, base URL, and output limits |
 | `.env.example` | Example bring-your-own-key setup for local users |
 | `src/llm_config.py` | Validates provider configuration and creates the configured chat model client |
-| `src/graph_builder.py` | Defines the LangGraph node sequence and compiles the app |
+| `src/graph_builder.py` | Defines the LangGraph nodes, parallel branches and join, and compiles the app |
+| `src/models.py` | Pydantic models every LLM response is validated against |
 | `src/nodes.py` | Contains the LLM and non-LLM node functions |
 | `src/utils.py` | JSON parsing, compact JSON serialization, list normalization, state text extraction |
-| `src/token_logger.py` | Captures token usage from each LLM node |
+| `src/token_logger.py` | Builds per-node token usage rows that are stored in each run's graph state |
 | `src/formatter.py` | Converts final graph state into Markdown output |
-| `src/validation.py` | Validates generated output structure and content constraints |
+| `src/validation.py` | Validates generated output and builds the quality report shown in the UI (`quality_check` node) |
 | `tests/` | Automated tests for non-LLM logic and runtime configuration validation |
 
 ## LangGraph flow
@@ -56,34 +57,45 @@ requirement_intake
   |
   v
 requirement_extractor
+  |---------------------------|-----------------------------|
+  v                           v                             v
+role_identifier          gap_detector          risk_assumption_analyzer
+  |                           |                             |
+  v                           |                             |
+epic_generator                |                             |
+  |                           |                             |
+  v                           |                             |
+user_story_generator          |                             |
+  |                           |                             |
+  v                           |                             |
+acceptance_criteria_generator |                             |
+  |                           |                             |
+  v                           |                             |
+test_scenario_generator       |                             |
+  |---------------------------|-----------------------------|
+  v
+final_output_formatter   (runs once all three branches finish)
   |
   v
-role_identifier
-  |
-  v
-epic_generator
-  |
-  v
-user_story_generator
-  |
-  v
-acceptance_criteria_generator
-  |
-  v
-gap_detector
-  |
-  v
-risk_assumption_analyzer
-  |
-  v
-test_scenario_generator
-  |
-  v
-final_output_formatter
+quality_check
   |
   v
 END
 ```
+
+`gap_detector` and `risk_assumption_analyzer` only need the extracted requirements, so they run alongside the story chain. Every LLM node appends its token usage to `token_usage` in the state, which uses an `operator.add` reducer so parallel nodes can write to it safely.
+
+## Structured output and IDs
+
+Each LLM node validates its response against a pydantic model in `src/models.py`:
+
+- With `SPECWISE_STRUCTURED_OUTPUT=auto` (default), the `openai` provider uses native structured output (tool calling). `openai_compatible` providers use a JSON prompt, which is parsed and then validated.
+- Nodes assign the IDs themselves (`FR-n`, `NFR-n`, `EP-n`, `US-n`, `TS-n`) and drop references to IDs that do not exist, so links are always valid.
+- Acceptance criteria are generated per user story and limited by `SPECWISE_MAX_AC_PER_STORY`.
+
+## Retries
+
+There is one retry layer. The LLM client is created with `max_retries=0`, and `invoke_llm_structured` in `src/nodes.py` retries up to `SPECWISE_LLM_MAX_RETRIES` times. Provider errors and invalid output are both retried and logged per attempt.
 
 ## Configuration flow
 
@@ -172,21 +184,22 @@ Examples:
 |---|---|
 | `role_identifier` | Feature summary, functional requirements |
 | `epic_generator` | Functional requirements, identified roles |
-| `acceptance_criteria_generator` | User stories |
+| `acceptance_criteria_generator` | User story IDs and text |
 | `test_scenario_generator` | User stories, acceptance criteria |
 
 This reduces unnecessary context, improves observability, and keeps token usage easier to explain.
 
 ## Testing strategy
 
-The automated tests focus on deterministic non-LLM logic:
+The automated tests cover deterministic logic and the full workflow with a fake LLM:
 
 - Configuration loading and override priority
-- LLM provider validation
+- LLM provider validation and the single retry layer
 - JSON parsing and parse failure handling
-- Markdown formatting
-- Output validation
-- Token usage extraction
+- End-to-end graph runs in structured and JSON modes
+- Parallel branches and isolated token usage for concurrent runs
+- Markdown formatting, traceability and the quality report
+- The Streamlit UI via `AppTest`
 
 The test suite deliberately avoids live LLM calls so tests can run safely in CI without requiring a provider key.
 
