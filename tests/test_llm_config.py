@@ -4,7 +4,7 @@ import pytest
 
 from src import config as config_module
 from src.exceptions import ConfigurationError
-from src.llm_config import validate_runtime_config
+from src.llm_config import get_llm, validate_runtime_config
 
 
 def clear_config_cache() -> None:
@@ -84,3 +84,14 @@ def test_validate_runtime_config_requires_base_url_for_openai_compatible(monkeyp
 
     with pytest.raises(ConfigurationError):
         validate_runtime_config()
+
+
+def test_llm_client_does_not_retry_on_its_own(monkeypatch, tmp_path):
+    """Retries are owned by the node loop, so the client must not add its own."""
+    properties_file = write_properties(tmp_path, "SPECWISE_LLM_MAX_RETRIES=5\n")
+
+    monkeypatch.setenv("SPECWISE_PROPERTIES_PATH", str(properties_file))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    clear_config_cache()
+
+    assert get_llm().max_retries == 0

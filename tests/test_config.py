@@ -79,3 +79,28 @@ def test_safe_defaults_are_used_when_properties_are_missing(monkeypatch, tmp_pat
     assert app_config.llm_base_url is None
     assert app_config.model_name == "gpt-4o"
     assert app_config.max_test_scenarios == 6
+
+
+def test_new_limits_and_structured_output_defaults(monkeypatch, tmp_path):
+    monkeypatch.setenv("SPECWISE_PROPERTIES_PATH", str(tmp_path / "missing.properties"))
+    for name in ["SPECWISE_MAX_AC_PER_STORY", "SPECWISE_MAX_INPUT_CHARS", "SPECWISE_STRUCTURED_OUTPUT", "SPECWISE_LLM_PROVIDER"]:
+        monkeypatch.delenv(name, raising=False)
+    clear_config_cache()
+
+    app_config = config_module.get_config()
+
+    assert app_config.max_acceptance_criteria_per_story == 3
+    assert app_config.max_input_chars == 6000
+    assert app_config.use_structured_output is True
+
+
+def test_structured_output_auto_is_off_for_openai_compatible(monkeypatch, tmp_path):
+    monkeypatch.setenv("SPECWISE_PROPERTIES_PATH", str(tmp_path / "missing.properties"))
+    monkeypatch.setenv("SPECWISE_LLM_PROVIDER", "openai_compatible")
+    monkeypatch.delenv("SPECWISE_STRUCTURED_OUTPUT", raising=False)
+    clear_config_cache()
+    assert config_module.get_config().use_structured_output is False
+
+    monkeypatch.setenv("SPECWISE_STRUCTURED_OUTPUT", "on")
+    clear_config_cache()
+    assert config_module.get_config().use_structured_output is True

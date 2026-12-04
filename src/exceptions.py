@@ -21,3 +21,7 @@ class LLMInvocationError(SpecWiseError):
 
 class LLMResponseParseError(SpecWiseError):
     """Raised when the LLM response cannot be parsed as JSON."""
+
+
+class InputValidationError(SpecWiseError):
+    """Raised when the user-provided requirement is empty or too long."""

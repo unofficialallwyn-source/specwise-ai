@@ -43,15 +43,40 @@ def test_extract_usage_from_response_metadata():
     assert usage["cached_tokens"] == 4
 
 
-def test_log_token_usage_and_clear_token_usage():
-    token_logger.clear_token_usage()
+def test_build_token_row_includes_node_and_attempt():
+    row = token_logger.build_token_row("test_node", ResponseMetadataResponse(), attempt=2)
 
-    token_logger.log_token_usage("test_node", ResponseMetadataResponse())
-    report = token_logger.get_token_report()
+    assert row == {
+        "node": "test_node",
+        "attempt": 2,
+        "input_tokens": 20,
+        "output_tokens": 8,
+        "total_tokens": 28,
+        "cached_tokens": 4,
+    }
 
-    assert len(report) == 1
-    assert report[0]["node"] == "test_node"
-    assert report[0]["total_tokens"] == 28
 
-    token_logger.clear_token_usage()
-    assert token_logger.get_token_report() == []
+def test_extract_usage_handles_missing_response():
+    assert token_logger.extract_usage(None)["total_tokens"] == 0
+
+
+def test_summarize_token_usage_sums_rows():
+    rows = [
+        token_logger.build_token_row("a", UsageMetadataResponse()),
+        token_logger.build_token_row("b", ResponseMetadataResponse()),
+    ]
+
+    summary = token_logger.summarize_token_usage(rows)
+
+    assert summary == {
+        "input_tokens": 30,
+        "output_tokens": 13,
+        "total_tokens": 43,
+        "cached_tokens": 4,
+        "llm_calls": 2,
+    }
+
+
+def test_no_module_level_token_storage():
+    """Token usage must live in each run's state, not in shared module state."""
+    assert not hasattr(token_logger, "TOKEN_USAGE_LOG")

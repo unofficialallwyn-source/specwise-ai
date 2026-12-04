@@ -118,3 +118,28 @@ def normalize_list(value: Any) -> List[str]:
         return [value]
 
     return [str(value)]
+
+
+def story_sentence(story: Any) -> str:
+    """
+    Render a structured user story as a sentence.
+
+    Accepts a story dict with role/want/benefit keys, or a plain string for
+    backwards compatibility.
+    """
+
+    if isinstance(story, str):
+        return story
+
+    if not isinstance(story, dict):
+        return str(story)
+
+    role = str(story.get("role", "")).strip() or "user"
+    want = str(story.get("want", "")).strip().rstrip(".")
+    benefit = str(story.get("benefit", "")).strip().rstrip(".")
+    article = "an" if role[:1].lower() in "aeiou" else "a"
+
+    sentence = f"As {article} {role}, I want {want}"
+    if benefit:
+        sentence += f" so that {benefit}"
+    return sentence + "."

@@ -61,7 +61,9 @@ def get_llm() -> ChatOpenAI:
         "model": config.model_name,
         "temperature": config.temperature,
         "timeout": config.llm_timeout_seconds,
-        "max_retries": config.llm_max_retries,
+        # Retries are owned by invoke_llm_json in src/nodes.py, which also logs
+        # each attempt. Disabling client retries avoids stacking two retry layers.
+        "max_retries": 0,
     }
 
     if config.llm_provider == "openai_compatible":

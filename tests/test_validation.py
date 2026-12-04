@@ -1,7 +1,8 @@
 """Tests for SpecWise AI output validation."""
 
 from src.formatter import final_output_formatter
-from src.validation import validate_specwise_result
+from src.validation import build_quality_report, validate_specwise_result
+from tests.test_formatter import build_structured_state
 
 
 def build_valid_state():
@@ -77,3 +78,39 @@ def test_validate_specwise_result_detects_forbidden_terms():
 
     assert validation["content_valid"] is False
     assert validation["found_forbidden_terms"] == ["ForbiddenVendor"]
+
+
+def build_structured_result():
+    state = build_structured_state()
+    state.update(final_output_formatter(state))
+    return state
+
+
+def test_quality_report_passes_with_warnings_for_gaps():
+    report = build_quality_report(build_structured_result())
+
+    assert report["passed"] is True
+    assert "Requirements not covered by any epic: FR-2." in report["warnings"]
+    assert "No open questions were generated." in report["warnings"]
+    assert report["stats"]["acceptance_criteria"] == 1
+
+
+def test_quality_report_flags_story_problems():
+    state = build_structured_result()
+    state["user_stories"].append(
+        {"id": "US-2", "epic_id": "", "role": "admin", "want": "x", "benefit": "y"}
+    )
+
+    warnings = build_quality_report(state)["warnings"]
+
+    assert "User stories not linked to an epic: US-2." in warnings
+    assert "User stories without acceptance criteria: US-2." in warnings
+    assert "User stories without a test scenario: US-2." in warnings
+
+
+def test_quality_report_errors_on_empty_result():
+    report = build_quality_report({"final_output": ""})
+
+    assert report["passed"] is False
+    assert "No user stories were generated." in report["errors"]
+    assert any("missing sections" in error for error in report["errors"])
