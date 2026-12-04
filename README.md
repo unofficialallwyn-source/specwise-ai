@@ -427,6 +427,56 @@ This keeps prompts smaller, reduces cost, and makes the workflow easier to debug
 
 ---
 
+## Known gaps and remediation plan
+
+This section records the gaps found during a code review of the MVP (December 2026) and how each one is being addressed. Progress is tracked here and in the linked pull request instead of an external tracker.
+
+### Gaps identified
+
+| # | Gap | Impact |
+|---|---|---|
+| 1 | Acceptance criteria are generated as one flat list for the whole document (capped at 5 in total), not per user story. | Stories cannot be handed to a team as-is; most stories end up with no criteria of their own. |
+| 2 | Requirements, epics and user stories are plain strings with no IDs or links between them. | No traceability from requirement to epic to story to test, which also blocks any future backlog export. |
+| 3 | `src/validation.py` exists but is never called by the app, and nothing checks the quality of LLM output. | Incomplete or empty sections reach the user silently. |
+| 4 | Token usage is stored in a module-level global list. | On a shared deployment, concurrent users can see or mix each other's token numbers. |
+| 5 | Retries are stacked: the node loop retries and the OpenAI client also retries internally. | A single failing step can make up to about 9 provider calls with the default settings, adding cost and latency. |
+| 6 | All nine steps run strictly one after another, and the UI only shows progress at the very end. | Slow generations with no feedback while the user waits. |
+| 7 | `pydantic` is listed but unused, dependencies are unpinned, and input length is unlimited. | LLM output shape is not enforced, builds are not reproducible, and very long inputs can blow up cost or context. |
+
+### Solutions
+
+**Batch 1: Structured, traceable output (gaps 1, 2, 7)**
+
+- Add pydantic models (`src/models.py`) for requirements (`FR-1`, `NFR-1`), epics (`EP-1`), user stories (`US-1`), per-story acceptance criteria and test scenarios.
+- Ask the LLM for structured output with LangChain's `with_structured_output`, with the existing JSON parser kept as a fallback for OpenAI-compatible endpoints that do not support it. Every response is validated against the pydantic model.
+- Generate acceptance criteria per user story, limited by the new `SPECWISE_MAX_AC_PER_STORY` setting.
+- Link epics to requirement IDs, stories to an epic, and test scenarios to the story IDs they cover.
+- Nest acceptance criteria under each story in the Markdown output and add a traceability table (requirement → epic → story → test scenarios).
+
+**Batch 2: Reliability (gaps 3, 4, 5)**
+
+- Run `validate_specwise_result` after every generation and show a quality report in the UI (missing sections, stories without acceptance criteria, unlinked items).
+- Track token usage per run inside the graph state instead of a global list, so concurrent sessions are isolated.
+- Keep a single retry layer: the OpenAI client is created with `max_retries=0` and the node loop owns retries and logging.
+- Add tests for the graph using a fake LLM, so CI never calls a real provider.
+
+**Batch 3: Speed and hygiene (gaps 6, 7)**
+
+- Run independent steps in parallel: gap detection and risk analysis run alongside the epic → story → acceptance criteria chain.
+- Stream graph progress to the UI so each completed step is shown live.
+- Pin dependency versions in `requirements.txt`.
+- Reject inputs longer than the new `SPECWISE_MAX_INPUT_CHARS` setting with a friendly message.
+
+### Status
+
+| Batch | Status |
+|---|---|
+| Batch 1: Structured, traceable output | In progress |
+| Batch 2: Reliability | Planned |
+| Batch 3: Speed and hygiene | Planned |
+
+---
+
 ## Roadmap
 
 Potential future enhancements:
