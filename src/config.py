@@ -105,17 +105,33 @@ class AppConfig:
     max_roles: int
     max_epics: int
     max_user_stories: int
-    max_acceptance_criteria: int
+    max_acceptance_criteria_per_story: int
     max_open_questions: int
     max_assumptions: int
     max_risks: int
     max_dependencies: int
     max_test_scenarios: int
+    max_input_chars: int
+    structured_output_mode: str
 
     @property
     def llm_api_key(self) -> Optional[str]:
         """Read the configured provider API key from the configured environment variable."""
         return os.getenv(self.llm_api_key_env)
+
+    @property
+    def use_structured_output(self) -> bool:
+        """
+        Whether to request native structured output from the provider.
+
+        auto: on for the openai provider, off for openai_compatible endpoints
+        (many do not support tool calling). on/off force the behaviour.
+        """
+        if self.structured_output_mode in {"on", "true", "yes", "1"}:
+            return True
+        if self.structured_output_mode in {"off", "false", "no", "0"}:
+            return False
+        return self.llm_provider == "openai"
 
     @property
     def output_limits(self) -> Dict[str, int]:
@@ -126,7 +142,7 @@ class AppConfig:
             "identified_roles": self.max_roles,
             "epics": self.max_epics,
             "user_stories": self.max_user_stories,
-            "acceptance_criteria": self.max_acceptance_criteria,
+            "acceptance_criteria_per_story": self.max_acceptance_criteria_per_story,
             "open_questions": self.max_open_questions,
             "assumptions": self.max_assumptions,
             "risks": self.max_risks,
@@ -154,10 +170,12 @@ def get_config() -> AppConfig:
         max_roles=_get_int("SPECWISE_MAX_ROLES", 4),
         max_epics=_get_int("SPECWISE_MAX_EPICS", 3),
         max_user_stories=_get_int("SPECWISE_MAX_USER_STORIES", 5),
-        max_acceptance_criteria=_get_int("SPECWISE_MAX_ACCEPTANCE_CRITERIA", 5),
+        max_acceptance_criteria_per_story=_get_int("SPECWISE_MAX_AC_PER_STORY", 3),
         max_open_questions=_get_int("SPECWISE_MAX_OPEN_QUESTIONS", 5),
         max_assumptions=_get_int("SPECWISE_MAX_ASSUMPTIONS", 5),
         max_risks=_get_int("SPECWISE_MAX_RISKS", 5),
         max_dependencies=_get_int("SPECWISE_MAX_DEPENDENCIES", 5),
         max_test_scenarios=_get_int("SPECWISE_MAX_TEST_SCENARIOS", 6),
+        max_input_chars=_get_int("SPECWISE_MAX_INPUT_CHARS", 6000),
+        structured_output_mode=_get_value("SPECWISE_STRUCTURED_OUTPUT", "auto").lower(),
     )
