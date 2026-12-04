@@ -7,8 +7,16 @@ import streamlit as st
 
 from src.app_logging import get_logger, log_event
 from src.config import get_config
-from src.exceptions import SpecWiseError
+from src.exceptions import InputValidationError, SpecWiseError
+from src.formatter import (
+    build_traceability_rows,
+    format_epics,
+    format_requirements,
+    format_stories_with_criteria,
+    format_test_scenarios,
+)
 from src.llm_config import validate_runtime_config
+from src.token_logger import log_token_report, summarize_token_usage
 
 logger = get_logger(__name__)
 
@@ -65,32 +73,61 @@ def clear_result() -> None:
     log_event(logger, "ui_result_cleared")
 
 
-def run_specwise_graph(raw_requirement):
-    """Run the SpecWise AI LangGraph workflow."""
-    from src.graph_builder import specwise_app
-    from src.token_logger import clear_token_usage, get_token_report
+def validate_requirement_input(raw_requirement: str) -> None:
+    """Check the requirement before any LLM call is made."""
+    config = get_config()
+
+    if not raw_requirement.strip():
+        raise InputValidationError(
+            "Empty requirement received.",
+            user_message="Please enter a requirement before generating the document.",
+        )
+
+    if len(raw_requirement) > config.max_input_chars:
+        raise InputValidationError(
+            f"Requirement has {len(raw_requirement)} characters; limit is {config.max_input_chars}.",
+            user_message=(
+                f"The requirement is too long ({len(raw_requirement):,} characters). "
+                f"Please shorten it to {config.max_input_chars:,} characters or fewer."
+            ),
+        )
+
+
+def run_specwise_graph(raw_requirement, on_step=None):
+    """
+    Run the SpecWise AI LangGraph workflow, streaming progress.
+
+    on_step is called with each node's label as soon as that node finishes.
+    Token usage comes from this run's own state, so concurrent sessions never mix.
+    """
+    from src.graph_builder import NODE_LABELS, specwise_app
 
     validate_runtime_config()
-    clear_token_usage()
 
     start_time = perf_counter()
     log_event(logger, "specwise_request_received", character_count=len(raw_requirement))
 
-    result = specwise_app.invoke(
-        {
-            "raw_requirement": raw_requirement,
-        }
-    )
+    result = {}
+    for mode, chunk in specwise_app.stream(
+        {"raw_requirement": raw_requirement},
+        stream_mode=["updates", "values"],
+    ):
+        if mode == "values":
+            result = chunk
+        elif mode == "updates" and on_step:
+            for node_name in chunk:
+                on_step(NODE_LABELS.get(node_name, node_name))
 
-    token_report = get_token_report()
+    token_report = result.get("token_usage", [])
     duration_ms = round((perf_counter() - start_time) * 1000, 2)
 
+    log_token_report(token_report)
     log_event(
         logger,
         "specwise_request_completed",
         duration_ms=duration_ms,
-        node_count=len(token_report),
-        total_tokens=sum(item.get("total_tokens", 0) for item in token_report),
+        llm_calls=len(token_report),
+        total_tokens=summarize_token_usage(token_report)["total_tokens"],
     )
 
     return result, token_report, duration_ms
@@ -107,6 +144,7 @@ def render_configuration_summary() -> None:
     st.sidebar.metric("Model", config.model_name)
     st.sidebar.metric("Temperature", config.temperature)
     st.sidebar.metric("Max retries", config.llm_max_retries)
+    st.sidebar.metric("Structured output", "on" if config.use_structured_output else "off")
     st.sidebar.metric("Timeout", f"{config.llm_timeout_seconds}s")
     st.sidebar.caption(f"API key env: `{config.llm_api_key_env}`")
 
@@ -119,12 +157,13 @@ def render_configuration_summary() -> None:
         st.write(f"Roles: {config.max_roles}")
         st.write(f"Epics: {config.max_epics}")
         st.write(f"User stories: {config.max_user_stories}")
-        st.write(f"Acceptance criteria: {config.max_acceptance_criteria}")
+        st.write(f"Acceptance criteria per story: {config.max_acceptance_criteria_per_story}")
         st.write(f"Open questions: {config.max_open_questions}")
         st.write(f"Assumptions: {config.max_assumptions}")
         st.write(f"Risks: {config.max_risks}")
         st.write(f"Dependencies: {config.max_dependencies}")
         st.write(f"Test scenarios: {config.max_test_scenarios}")
+        st.write(f"Max input characters: {config.max_input_chars:,}")
 
 
 def render_empty_state() -> None:
@@ -137,7 +176,7 @@ def render_empty_state() -> None:
         st.caption("Use plain English. Incomplete client notes are fine.")
     with col_2:
         st.markdown("**2. Generate document**")
-        st.caption("SpecWise AI runs the LangGraph workflow node by node.")
+        st.caption("SpecWise AI runs the LangGraph workflow and shows each step as it finishes.")
     with col_3:
         st.markdown("**3. Review and download**")
         st.caption("Use the output as a Product Owner first draft.")
@@ -145,13 +184,16 @@ def render_empty_state() -> None:
 
 def render_result_summary(result, token_report, execution_duration_ms) -> None:
     """Show high-level result metrics."""
-    total_tokens = sum(item.get("total_tokens", 0) for item in token_report)
+    totals = summarize_token_usage(token_report)
+    quality = result.get("quality_report", {})
+    criteria_count = sum(len(entry.get("criteria", [])) for entry in result.get("acceptance_criteria", []))
 
-    metric_1, metric_2, metric_3, metric_4 = st.columns(4)
+    metric_1, metric_2, metric_3, metric_4, metric_5 = st.columns(5)
     metric_1.metric("User stories", len(result.get("user_stories", [])))
-    metric_2.metric("Acceptance criteria", len(result.get("acceptance_criteria", [])))
+    metric_2.metric("Acceptance criteria", criteria_count)
     metric_3.metric("Open questions", len(result.get("open_questions", [])))
-    metric_4.metric("Total tokens", total_tokens)
+    metric_4.metric("Quality warnings", len(quality.get("warnings", [])))
+    metric_5.metric("Total tokens", totals["total_tokens"])
 
     if execution_duration_ms is not None:
         st.caption(f"Execution time: {round(execution_duration_ms / 1000, 2)} seconds")
@@ -165,18 +207,16 @@ def render_token_usage(token_report) -> None:
         st.info("No token usage data available yet.")
         return
 
-    total_input_tokens = sum(item.get("input_tokens", 0) for item in token_report)
-    total_output_tokens = sum(item.get("output_tokens", 0) for item in token_report)
-    total_tokens = sum(item.get("total_tokens", 0) for item in token_report)
-    total_cached_tokens = sum(item.get("cached_tokens", 0) for item in token_report)
+    totals = summarize_token_usage(token_report)
 
-    metric_col_1, metric_col_2, metric_col_3, metric_col_4 = st.columns(4)
-    metric_col_1.metric("Input tokens", total_input_tokens)
-    metric_col_2.metric("Output tokens", total_output_tokens)
-    metric_col_3.metric("Total tokens", total_tokens)
-    metric_col_4.metric("Cached tokens", total_cached_tokens)
+    metric_col_1, metric_col_2, metric_col_3, metric_col_4, metric_col_5 = st.columns(5)
+    metric_col_1.metric("Input tokens", totals["input_tokens"])
+    metric_col_2.metric("Output tokens", totals["output_tokens"])
+    metric_col_3.metric("Total tokens", totals["total_tokens"])
+    metric_col_4.metric("Cached tokens", totals["cached_tokens"])
+    metric_col_5.metric("LLM calls", totals["llm_calls"])
 
-    st.dataframe(token_report, use_container_width=True, hide_index=True)
+    st.dataframe(token_report, width="stretch", hide_index=True)
 
     with st.expander("How to read this"):
         st.markdown(
@@ -185,7 +225,38 @@ def render_token_usage(token_report) -> None:
             - **Output tokens**: response generated by the model.
             - **Total tokens**: input + output tokens.
             - **Cached tokens**: tokens reused by the provider when available.
+            - **Attempt**: above 1 means the step was retried after a failure or invalid output.
             """
+        )
+
+
+def render_quality_report(quality) -> None:
+    """Show the automatic quality check for the generated document."""
+    st.subheader("Quality Check")
+
+    if not quality:
+        st.info("No quality report available.")
+        return
+
+    errors = quality.get("errors", [])
+    warnings = quality.get("warnings", [])
+
+    if errors:
+        st.error("The document is missing essential content. Try generating again or make the requirement more specific.")
+        for error in errors:
+            st.markdown(f"- {error}")
+    elif warnings:
+        st.warning("The document is complete, but a reviewer should look at these gaps.")
+    else:
+        st.success("All checks passed: every story has acceptance criteria, an epic and a test scenario.")
+
+    for warning in warnings:
+        st.markdown(f"- {warning}")
+
+    stats = quality.get("stats", {})
+    if stats:
+        st.caption(
+            " · ".join(f"{label.replace('_', ' ').capitalize()}: {value}" for label, value in stats.items())
         )
 
 
@@ -195,14 +266,27 @@ def render_result_tabs(result, token_report, execution_duration_ms) -> None:
 
     render_result_summary(result, token_report, execution_duration_ms)
 
-    tab_final, tab_stories, tab_ac, tab_questions, tab_risks, tab_tests, tab_tokens, tab_download = st.tabs(
+    (
+        tab_final,
+        tab_requirements,
+        tab_stories,
+        tab_questions,
+        tab_risks,
+        tab_tests,
+        tab_trace,
+        tab_quality,
+        tab_tokens,
+        tab_download,
+    ) = st.tabs(
         [
             "Final PO Document",
-            "User Stories",
-            "Acceptance Criteria",
+            "Requirements & Epics",
+            "User Stories & AC",
             "Open Questions",
             "Risks & Assumptions",
             "Test Scenarios",
+            "Traceability",
+            "Quality Check",
             "Token Usage",
             "Download",
         ]
@@ -215,13 +299,22 @@ def render_result_tabs(result, token_report, execution_duration_ms) -> None:
         else:
             st.warning("The graph completed, but no final output was produced.")
 
-    with tab_stories:
-        st.subheader("User Stories")
-        st.markdown(format_list(result.get("user_stories", [])))
+    with tab_requirements:
+        col_functional, col_non_functional = st.columns(2)
+        with col_functional:
+            st.subheader("Functional Requirements")
+            st.markdown(format_requirements(result.get("functional_requirements", [])))
+        with col_non_functional:
+            st.subheader("Non-Functional Requirements")
+            st.markdown(format_requirements(result.get("non_functional_requirements", [])))
+        st.subheader("Epics")
+        st.markdown(format_epics(result.get("epics", [])))
 
-    with tab_ac:
-        st.subheader("Acceptance Criteria")
-        st.markdown(format_list(result.get("acceptance_criteria", [])))
+    with tab_stories:
+        st.subheader("User Stories & Acceptance Criteria")
+        st.markdown(
+            format_stories_with_criteria(result.get("user_stories", []), result.get("acceptance_criteria", []))
+        )
 
     with tab_questions:
         st.subheader("Open Questions")
@@ -244,7 +337,27 @@ def render_result_tabs(result, token_report, execution_duration_ms) -> None:
 
     with tab_tests:
         st.subheader("Test Scenarios")
-        st.markdown(format_list(result.get("test_scenarios", [])))
+        st.markdown(format_test_scenarios(result.get("test_scenarios", [])))
+
+    with tab_trace:
+        st.subheader("Traceability")
+        st.caption("Each functional requirement, the epics that cover it, their stories and the tests for those stories.")
+        rows = [
+            {
+                "Requirement": row["requirement"],
+                "Epics": row["epics"],
+                "User stories": row["user_stories"],
+                "Test scenarios": row["test_scenarios"],
+            }
+            for row in build_traceability_rows(result)
+        ]
+        if rows:
+            st.dataframe(rows, width="stretch", hide_index=True)
+        else:
+            st.info("No traceability data available.")
+
+    with tab_quality:
+        render_quality_report(result.get("quality_report", {}))
 
     with tab_tokens:
         render_token_usage(token_report)
@@ -294,12 +407,14 @@ with sample_col_3:
     st.button("Learning platform", on_click=load_sample_requirement, args=("Learning platform",))
 
 st.markdown("### Requirement input")
+max_input_chars = get_config().max_input_chars
 raw_requirement = st.text_area(
     "Paste rough requirement",
     key="raw_requirement_input",
     placeholder=SAMPLE_REQUIREMENTS["Appointment booking"],
     height=180,
 )
+st.caption(f"{len(raw_requirement):,} / {max_input_chars:,} characters")
 
 col_generate, col_clear_result, col_clear_all = st.columns([1.2, 1, 4])
 
@@ -313,8 +428,10 @@ with col_clear_all:
     st.button("Clear All", on_click=clear_all)
 
 if generate_clicked:
-    if raw_requirement.strip() == "":
-        st.warning("Please enter a requirement before generating the document.")
+    try:
+        validate_requirement_input(raw_requirement.strip())
+    except InputValidationError as error:
+        st.warning(error.user_message)
     else:
         try:
             with st.status("Generating Product Owner-ready output...", expanded=True) as status:
@@ -322,7 +439,10 @@ if generate_clicked:
                 validate_runtime_config()
 
                 status.write("Running LangGraph workflow...")
-                result, token_report, execution_duration_ms = run_specwise_graph(raw_requirement.strip())
+                result, token_report, execution_duration_ms = run_specwise_graph(
+                    raw_requirement.strip(),
+                    on_step=lambda label: status.write(f"✓ {label}"),
+                )
 
                 status.write("Preparing UI output...")
                 st.session_state["specwise_result"] = result
